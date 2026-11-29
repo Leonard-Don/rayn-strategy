@@ -15,6 +15,7 @@ from rayn_strategy.backtest import BacktestResult
 from rayn_strategy.config import load_config
 from rayn_strategy.grid import BoundedGridEngine
 from rayn_strategy.probation import TradeLike, select_eligible_symbols, symbol_stats
+from rayn_strategy.symbols import parse_symbols
 from run_grid_backtest import load_grid_config
 
 
@@ -22,7 +23,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run symbol-probation grid validation.")
     parser.add_argument("--data", required=True, help="Folder with SYMBOL.csv files.")
     parser.add_argument("--config", required=True, help="TOML config with [grid].")
-    parser.add_argument("--symbols", required=True, help="Candidate comma-separated symbols.")
+    parser.add_argument("--symbols", type=parse_symbols, required=True, help="Candidate comma-separated symbols.")
     parser.add_argument("--start", required=True, help="Training start date.")
     parser.add_argument("--first-test", required=True, help="First test month/date.")
     parser.add_argument("--end", required=True, help="Exclusive end timestamp/date.")
@@ -38,7 +39,7 @@ def main() -> int:
     rows = run_probation(
         data_dir=Path(args.data),
         config_path=Path(args.config),
-        symbols=[item.strip().upper() for item in args.symbols.split(",") if item.strip()],
+        symbols=args.symbols,
         start=to_utc(args.start),
         first_test=to_utc(args.first_test),
         end=to_utc(args.end),

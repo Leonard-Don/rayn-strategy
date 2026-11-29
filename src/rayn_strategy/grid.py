@@ -25,6 +25,7 @@ from .indicators import atr_pct, lower_wick_pct, volume_spike
 from .probation import TradeLike, trade_layers
 from .risk import RiskManager
 from .signals import entry_signal, market_regime_filter_reason
+from .symbols import validate_symbols
 
 MAINTENANCE_MARGIN_PCT = 0.005
 
@@ -122,7 +123,7 @@ class BoundedGridEngine:
         self.config = config
         self.grid_config = grid_config
         self.data_dir = data_dir
-        self.symbols = symbols
+        self.symbols = validate_symbols(symbols)
         self.risk = RiskManager(config)
         self.entry_start = normalize_timestamp(entry_start) if entry_start else None
         self.entry_end = normalize_timestamp(entry_end) if entry_end else None

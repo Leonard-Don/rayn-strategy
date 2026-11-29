@@ -41,10 +41,41 @@ It is research software only, not investment advice.
 Install the package in editable mode (Python 3.12+), then run lint and tests:
 
 ```bash
-python3 -m pip install -e '.[dev]'   # add ,plot for tools/plot_multicycle.py
+python3 -m pip install -e '.[dev]'   # use '.[dev,plot]' to generate charts
 ruff check . && ruff format --check .
 python3 -m pytest -q
 ```
+
+### Try the offline sample
+
+The 12 synthetic hourly bars in `examples/offline/` yield eight completed
+trades and a final equity of 10,039.82 USDT in the baseline backtest.
+
+```bash
+python3 run_backtest.py --data examples/offline \
+  --config examples/offline/fixture.toml --symbols BTCUSDT \
+  --trades-out reports/evidence/offline-trades.csv
+```
+
+The paper demo uses the same bars and the fixture's momentum profile. It writes
+eight marked-equity snapshots and seven local order intents (four opens and three
+closes). Re-running the demo replaces both CSVs.
+
+```bash
+python3 tools/momentum_paper.py --data examples/offline \
+  --config examples/offline/fixture.toml --symbols BTCUSDT --demo 8 \
+  --equity-out reports/runtime/offline-paper-equity.csv \
+  --ledger reports/runtime/offline-paper-ledger.csv
+python3 tools/sim_review_report.py --initial-equity 10000 \
+  --equity reports/runtime/offline-paper-equity.csv \
+  --ledger reports/runtime/offline-paper-ledger.csv
+```
+
+The review requires both CSVs. Equity rows require `timestamp` and `marked_equity`.
+The ledger requires `timestamp`, `action` and `symbol`. A header-only ledger is
+valid when the run generated zero intents.
+
+### Run with your own data
 
 Put CSV files in `data/`, one file per symbol:
 
@@ -103,6 +134,16 @@ python3 tools/walk_forward.py \
   --first-test 2026-03-01 \
   --end 2026-05-31 \
   --out reports/evidence/walk-forward-example.csv
+```
+
+Run momentum validation with a chosen profile. Each symbol must cover every
+bar in the requested UTC range. Set `--interval-minutes` for non-hourly bars.
+Omit the dates to use the default 2021–2025 windows.
+
+```bash
+python3 tools/validate_multicycle.py --data data_multicycle \
+  --config config.rayn-momentum-paper.toml --symbols BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT \
+  --start 2022-01-01 --end 2023-01-01 --chart reports/evidence/momentum-2022.png
 ```
 
 ## Research Notes

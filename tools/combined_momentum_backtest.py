@@ -24,6 +24,7 @@ from rayn_strategy.config import RaynConfig, load_config, load_raw_config
 from rayn_strategy.indicators import sma
 from rayn_strategy.market_filter import ShortCandidateFilter, short_candidate_allows_entry
 from rayn_strategy.momentum import MomentumConfig, MomentumEngine, MomPosition, atr_pct
+from rayn_strategy.symbols import parse_symbols, validate_symbols
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PERIODS = [
@@ -92,7 +93,7 @@ class CombinedMomentumEngine:
         self.short_config = short_config
         self.short_mom = short_mom
         self.data_dir = data_dir
-        self.symbols = symbols
+        self.symbols = validate_symbols(symbols)
         self.entry_start = normalize_timestamp(entry_start) if entry_start else None
         self.run_end = normalize_timestamp(run_end) if run_end else None
         self.preloaded_data = preloaded_data
@@ -334,10 +335,6 @@ class CombinedMomentumEngine:
         return trade, cash
 
 
-def _parse_symbols(raw: str) -> list[str]:
-    return [s.strip().upper() for s in raw.split(",") if s.strip()]
-
-
 def _parse_periods(raw_periods: list[str] | None) -> list[tuple[str, str, str]]:
     if not raw_periods:
         return DEFAULT_PERIODS
@@ -440,7 +437,7 @@ def main() -> int:
     parser.add_argument("--long-config", default="config.rayn-momentum-paper.toml")
     parser.add_argument("--short-config", default="config.rayn-short-paper.toml")
     parser.add_argument("--data", default="data_multicycle")
-    parser.add_argument("--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
+    parser.add_argument("--symbols", type=parse_symbols, default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
     parser.add_argument("--period", action="append", help="name:start:end; can be repeated")
     parser.add_argument("--thresholds", default="0,0.35,0.5,0.65")
     parser.add_argument("--breadth-ma", type=int, default=200)
@@ -479,7 +476,7 @@ def main() -> int:
         long_config_path=ROOT / args.long_config,
         short_config_path=ROOT / args.short_config,
         data_dir=Path(args.data) if Path(args.data).is_absolute() else ROOT / args.data,
-        symbols=_parse_symbols(args.symbols),
+        symbols=args.symbols,
         periods=_parse_periods(args.period),
         thresholds=[float(x) for x in args.thresholds.split(",") if x.strip()],
         breadth_ma_bars=args.breadth_ma,

@@ -13,6 +13,7 @@ from typing import Any
 from rayn_strategy.backtest import BacktestResult, load_candles
 from rayn_strategy.config import load_config, load_raw_config
 from rayn_strategy.momentum import MomentumConfig, MomentumEngine
+from rayn_strategy.symbols import parse_symbols
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PERIODS = [
@@ -136,10 +137,6 @@ def _stats(result: BacktestResult) -> dict[str, Any]:
     }
 
 
-def _parse_symbols(raw: str) -> list[str]:
-    return [symbol.strip().upper() for symbol in raw.split(",") if symbol.strip()]
-
-
 def _parse_periods(raw_periods: list[str] | None) -> list[tuple[str, str, str]]:
     if not raw_periods:
         return DEFAULT_PERIODS
@@ -182,7 +179,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config.rayn-short-bounce-paper.toml")
     parser.add_argument("--data", default="data_multicycle")
-    parser.add_argument("--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
+    parser.add_argument("--symbols", type=parse_symbols, default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
     parser.add_argument("--period", action="append", help="name:start:end; can be repeated")
     parser.add_argument("--initial-equity", type=float, default=75.0)
     parser.add_argument("--csv-out", default="reports/evidence/rayn-short-filter-comparison.csv")
@@ -192,7 +189,7 @@ def main() -> int:
     raw_rows = run_filter_comparison(
         config_path=ROOT / args.config,
         data_dir=Path(args.data) if Path(args.data).is_absolute() else ROOT / args.data,
-        symbols=_parse_symbols(args.symbols),
+        symbols=args.symbols,
         periods=_parse_periods(args.period),
         initial_equity=args.initial_equity,
     )

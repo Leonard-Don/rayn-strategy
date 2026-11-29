@@ -24,6 +24,7 @@ from .backtest import (
 from .config import RaynConfig
 from .indicators import pct_change, rolling_high, rsi, sma
 from .market_filter import breadth_above_ma, long_breadth_allows_entry
+from .symbols import validate_symbols
 
 MAINTENANCE_MARGIN_PCT = 0.005
 
@@ -140,18 +141,24 @@ class MomentumEngine:
         self.config = config
         self.mom = mom
         self.data_dir = data_dir
-        self.symbols = symbols
+        self.symbols = validate_symbols(symbols)
         self.entry_start = normalize_timestamp(entry_start) if entry_start else None
         self.entry_end = normalize_timestamp(entry_end) if entry_end else None
         self.run_end = normalize_timestamp(run_end) if run_end else None
         self.preloaded_data = preloaded_data
 
     def run(self) -> BacktestResult:
-        data = self.preloaded_data or {s: load_candles(self.data_dir / f"{s}.csv") for s in self.symbols}
+        data = (
+            {s: load_candles(self.data_dir / f"{s}.csv") for s in self.symbols}
+            if self.preloaded_data is None
+            else {s: self.preloaded_data[s] for s in self.symbols}
+        )
         benchmark = self.config.circuit_breaker.benchmark_symbol
         if benchmark not in data:
             raise ValueError(f"benchmark {benchmark} must be in symbols")
         timestamps = sorted(set.intersection(*(set(r.timestamp for r in rows) for rows in data.values())))
+        if not timestamps:
+            raise ValueError("no overlapping timestamps across symbol data")
         by_time = {s: {r.timestamp: r for r in rows} for s, rows in data.items()}
         closes = {s: [] for s in self.symbols}
         highs = {s: [] for s in self.symbols}

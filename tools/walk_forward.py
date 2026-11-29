@@ -5,19 +5,22 @@ from __future__ import annotations
 
 import argparse
 import csv
+import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rayn_strategy.backtest import BacktestEngine, BacktestResult, load_candles
+from rayn_strategy.backtest import BacktestEngine, BacktestResult, Candle, load_candles
 from rayn_strategy.config import RaynConfig, load_config
+from rayn_strategy.symbols import parse_symbols, validate_symbols
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run monthly walk-forward validation.")
     parser.add_argument("--data", required=True, help="Folder with SYMBOL.csv files.")
     parser.add_argument("--config", required=True, help="Base TOML config path.")
-    parser.add_argument("--symbols", required=True, help="Comma-separated symbols.")
+    parser.add_argument("--symbols", type=parse_symbols, required=True, help="Comma-separated symbols.")
     parser.add_argument("--start", required=True, help="First training timestamp/date.")
     parser.add_argument("--first-test", required=True, help="First test month/date.")
     parser.add_argument("--end", required=True, help="Exclusive end timestamp/date.")
@@ -27,7 +30,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    symbols = [item.strip().upper() for item in args.symbols.split(",") if item.strip()]
+    symbols = args.symbols
     rows = walk_forward(
         data_dir=Path(args.data),
         base_config=load_config(Path(args.config)),
@@ -35,6 +38,7 @@ def main() -> int:
         start=to_utc(args.start),
         first_test=to_utc(args.first_test),
         end=to_utc(args.end),
+        progress=lambda message: print(message, file=sys.stderr, flush=True),
     )
     write_rows(Path(args.out), rows)
     print_rows(rows)
@@ -49,18 +53,26 @@ def walk_forward(
     start: str,
     first_test: str,
     end: str,
+    progress: Callable[[str], None] | None = None,
 ) -> list[dict[str, object]]:
-    validate_data_range(data_dir, symbols, start, end)
+    if not start < first_test < end:
+        raise ValueError("dates must satisfy --start < --first-test < --end")
+    symbols = validate_symbols(symbols)
+    data = {symbol: load_candles(data_dir / f"{symbol}.csv") for symbol in symbols}
+    validate_data_range(data, start, end)
     rows: list[dict[str, object]] = []
     test_start = first_test
     while test_start < end:
         test_end = min(next_month(test_start), end)
+        if progress is not None:
+            progress(f"Window {len(rows) + 1}: training through {test_start}; test ends {test_end}")
         best = select_best_config(
             data_dir=data_dir,
             base_config=base_config,
             symbols=symbols,
             train_start=start,
             train_end=test_start,
+            data=data,
         )
         test_result = run_window(
             data_dir=data_dir,
@@ -68,6 +80,7 @@ def walk_forward(
             symbols=symbols,
             start=test_start,
             end=test_end,
+            data=data,
         )
         train_result = best["result"]
         rows.append(
@@ -104,33 +117,28 @@ def select_best_config(
     symbols: list[str],
     train_start: str,
     train_end: str,
+    data: dict[str, list[Candle]],
 ) -> dict[str, object]:
     best: dict[str, object] | None = None
+    hour_options = list(dict.fromkeys((tuple(base_config.strategy.blocked_entry_hours_utc), (15,), (9, 15))))
+    cooldown_options = list(
+        dict.fromkeys(((base_config.risk.max_consecutive_losses, base_config.risk.loss_cooldown_bars), (6, 12)))
+    )
     for take_profit in unique_values([base_config.strategy.take_profit_pct, 0.020, 0.024]):
         for stop_loss in unique_values([base_config.strategy.stop_loss_pct, 0.016, 0.020]):
             if take_profit <= stop_loss * 0.8:
                 continue
             for trend_ma in unique_values([base_config.strategy.trend_ma_bars, 120, 300]):
                 for breakout_buffer in unique_values([base_config.strategy.breakout_buffer_pct, 0.006]):
-                    for blocked_hours in [
-                        base_config.strategy.blocked_entry_hours_utc,
-                        [15],
-                        [9, 15],
-                    ]:
-                        for max_losses, cooldown in [
-                            (
-                                base_config.risk.max_consecutive_losses,
-                                base_config.risk.loss_cooldown_bars,
-                            ),
-                            (6, 12),
-                        ]:
+                    for blocked_hours in hour_options:
+                        for max_losses, cooldown in cooldown_options:
                             config = with_params(
                                 base_config,
                                 take_profit_pct=take_profit,
                                 stop_loss_pct=stop_loss,
                                 trend_ma_bars=trend_ma,
                                 breakout_buffer_pct=breakout_buffer,
-                                blocked_entry_hours_utc=blocked_hours,
+                                blocked_entry_hours_utc=list(blocked_hours),
                                 max_consecutive_losses=max_losses,
                                 loss_cooldown_bars=cooldown,
                             )
@@ -140,6 +148,7 @@ def select_best_config(
                                 symbols=symbols,
                                 start=train_start,
                                 end=train_end,
+                                data=data,
                             )
                             score = score_result(result)
                             candidate = {
@@ -168,6 +177,7 @@ def run_window(
     symbols: list[str],
     start: str,
     end: str,
+    data: dict[str, list[Candle]],
 ) -> BacktestResult:
     return BacktestEngine(
         config=config,
@@ -176,6 +186,7 @@ def run_window(
         entry_start=start,
         entry_end=end,
         run_end=end,
+        preloaded_data=data,
     ).run()
 
 
@@ -206,9 +217,8 @@ def with_params(
     return replace(config, strategy=strategy, risk=risk)
 
 
-def validate_data_range(data_dir: Path, symbols: list[str], start: str, end: str) -> None:
-    for symbol in symbols:
-        candles = load_candles(data_dir / f"{symbol}.csv")
+def validate_data_range(data: dict[str, list[Candle]], start: str, end: str) -> None:
+    for symbol, candles in data.items():
         if not candles:
             raise ValueError(f"{symbol} has no candles")
         if candles[0].timestamp > start:

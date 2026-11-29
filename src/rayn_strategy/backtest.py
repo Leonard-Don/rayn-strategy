@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import RaynConfig
 from .risk import Position, RiskManager
 from .signals import entry_signal, exit_signal, market_regime_filter_reason
+from .symbols import validate_symbols
 
 
 @dataclass(frozen=True)
@@ -154,17 +155,23 @@ class BacktestEngine:
         entry_start: str | None = None,
         entry_end: str | None = None,
         run_end: str | None = None,
+        preloaded_data: dict[str, list[Candle]] | None = None,
     ) -> None:
         self.config = config
         self.data_dir = data_dir
-        self.symbols = symbols
+        self.symbols = validate_symbols(symbols)
         self.risk = RiskManager(config)
         self.entry_start = normalize_timestamp(entry_start) if entry_start else None
         self.entry_end = normalize_timestamp(entry_end) if entry_end else None
         self.run_end = normalize_timestamp(run_end) if run_end else None
+        self.preloaded_data = preloaded_data
 
     def run(self) -> BacktestResult:
-        data = {symbol: load_candles(self.data_dir / f"{symbol}.csv") for symbol in self.symbols}
+        data = (
+            {symbol: load_candles(self.data_dir / f"{symbol}.csv") for symbol in self.symbols}
+            if self.preloaded_data is None
+            else {symbol: self.preloaded_data[symbol] for symbol in self.symbols}
+        )
         benchmark = self.config.circuit_breaker.benchmark_symbol
         if benchmark not in data:
             raise ValueError(f"benchmark symbol {benchmark} must be included in symbols")

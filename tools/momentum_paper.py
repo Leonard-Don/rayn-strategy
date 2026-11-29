@@ -31,8 +31,27 @@ from pathlib import Path
 from rayn_strategy.backtest import load_candles
 from rayn_strategy.config import load_config, load_raw_config
 from rayn_strategy.momentum import MomentumConfig, MomentumEngine, MomPosition, atr_pct
+from rayn_strategy.symbols import parse_symbols
 
 ROOT = Path(__file__).resolve().parent.parent
+LEDGER_FIELDS = [
+    "timestamp",
+    "action",
+    "symbol",
+    "side",
+    "notional",
+    "price",
+    "stop",
+    "reason",
+    "fee_cost",
+    "slippage_cost",
+    "total_cost",
+    "realized_pnl",
+    "cash_delta",
+    "quality_score",
+    "risk_multiplier",
+    "equity_after",
+]
 
 
 @dataclass
@@ -88,6 +107,24 @@ class MomentumPaper:
     def _marked(self, prices: dict[str, float]) -> float:
         u = sum(p.side * p.notional * ((prices[s] / p.entry_price) - 1.0) for s, p in self.positions.items())
         return self.cash + u
+
+    def equity_snapshot(self, timestamp: str, prices: dict[str, float]) -> dict:
+        marked = self._marked(prices)
+        return {
+            "timestamp": timestamp,
+            "label": "paper demo",
+            "cash": self.cash,
+            "unrealized_pnl": marked - self.cash,
+            "marked_equity": marked,
+            "open_notional": sum(position.notional for position in self.positions.values()),
+            "open_stop_loss": sum(
+                position.notional
+                * max(0.0, position.side * (prices[symbol] - position.stop_price) / position.entry_price)
+                for symbol, position in self.positions.items()
+            ),
+            "position_count": len(self.positions),
+            "halted": self.halted,
+        }
 
     def _close(self, p: MomPosition, price: float, reason: str) -> Intent:
         gross = p.side * p.notional * ((price / p.entry_price) - 1.0)
@@ -305,27 +342,9 @@ def append_intent_ledger(
     if not intents:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = [
-        "timestamp",
-        "action",
-        "symbol",
-        "side",
-        "notional",
-        "price",
-        "stop",
-        "reason",
-        "fee_cost",
-        "slippage_cost",
-        "total_cost",
-        "realized_pnl",
-        "cash_delta",
-        "quality_score",
-        "risk_multiplier",
-        "equity_after",
-    ]
     exists = path.exists()
     with path.open("a", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer = csv.DictWriter(handle, fieldnames=LEDGER_FIELDS)
         if not exists:
             writer.writeheader()
         for intent in intents:
@@ -362,9 +381,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.rayn-momentum-paper.toml")
     ap.add_argument("--data", default="data_multicycle")
-    ap.add_argument("--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
+    ap.add_argument("--symbols", type=parse_symbols, default="BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT")
     ap.add_argument("--state", default=None, help="JSON state file (persist between runs)")
-    ap.add_argument("--ledger", default=None, help="CSV ledger for persisted paper order intents")
+    ap.add_argument("--ledger", default=None, help="CSV ledger of intents (demo replaces the file)")
+    ap.add_argument("--equity-out", default=None, help="Write one equity CSV row per bar in --demo")
     ap.add_argument("--demo", type=int, default=0, help="replay the last N bars from a FRESH book (dry run)")
     ap.add_argument("--tick", action="store_true", help="step ONLY the latest bar using persisted state")
     ap.add_argument(
@@ -373,28 +393,52 @@ def main() -> int:
         help="step every bar newer than persisted last_timestamp, in order",
     )
     args = ap.parse_args()
+    if sum((bool(args.demo), args.tick, args.catch_up)) != 1 or args.demo < 0:
+        ap.error("pass exactly one of --demo N (N > 0), --tick, or --catch-up")
+    if args.equity_out and not args.demo:
+        ap.error("--equity-out requires --demo")
 
     cfg = load_config(ROOT / args.config)
     mom = MomentumConfig(**load_raw_config(ROOT / args.config)["momentum"])
-    symbols = args.symbols.split(",")
-    rows = {s: load_candles(ROOT / args.data / f"{s}.csv") for s in symbols}
-    ts = sorted(set.intersection(*(set(r.timestamp for r in v) for v in rows.values())))
-    rows = {s: [r for r in rows[s] if r.timestamp in set(ts)] for s in symbols}
+    symbols = args.symbols
+    if cfg.circuit_breaker.benchmark_symbol not in symbols:
+        ap.error(f"include benchmark {cfg.circuit_breaker.benchmark_symbol} in --symbols")
+    try:
+        by_time = {s: {row.timestamp: row for row in load_candles(ROOT / args.data / f"{s}.csv")} for s in symbols}
+    except OSError as exc:
+        ap.error(str(exc))
+    ts = sorted(set.intersection(*(set(bars) for bars in by_time.values())))
+    if not ts:
+        ap.error("no common market bars in --data")
+    rows = {s: [bars[stamp] for stamp in ts] for s, bars in by_time.items()}
     n = len(ts)
 
     paper = MomentumPaper(cfg, mom)
     state_path = ROOT / args.state if args.state else None
     ledger_path = ROOT / args.ledger if args.ledger else None
-    if state_path and state_path.exists():
-        paper.load(json.loads(state_path.read_text()))
-
     if args.demo:
+        equity_path = ROOT / args.equity_out if args.equity_out else None
+        if equity_path and ledger_path and equity_path.resolve() == ledger_path.resolve():
+            ap.error("--equity-out and --ledger must be different files")
         warm = max(mom.trend_ma_bars, mom.breakout_bars, mom.momentum_bars) + 1
         start = max(warm, n - args.demo)
-        print(f"# PAPER demo replay — {symbols}, bars {start}..{n - 1} ({n - 1 - start} bars), config {args.config}")
+        if start >= n:
+            ap.error(f"need at least {warm + 1} common bars for demo warmup; found {n}")
+        print(f"# PAPER demo replay — {symbols}, bars {start}..{n - 1} ({n - start} bars), config {args.config}")
+        if ledger_path:
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with ledger_path.open("w", newline="") as handle:
+                csv.writer(handle).writerow(LEDGER_FIELDS)
+        snapshots = []
         opened = closed = 0
         for i in range(start, n):
-            for it in paper.step(symbols, _hist_upto(rows, symbols, i, tail=300)):
+            intents = paper.step(symbols, _hist_upto(rows, symbols, i, tail=300))
+            marks = {s: rows[s][i].close for s in symbols}
+            if ledger_path:
+                append_intent_ledger(ledger_path, ts[i], intents, equity_after=paper._marked(marks))
+            if equity_path:
+                snapshots.append(paper.equity_snapshot(ts[i], marks))
+            for it in intents:
                 tag = "OPEN " if it.action == "OPEN" else "CLOSE"
                 stop = f" stop {it.stop:.4g}" if it.stop else ""
                 print(
@@ -403,7 +447,12 @@ def main() -> int:
                 )
                 opened += it.action == "OPEN"
                 closed += it.action == "CLOSE"
-        marks = {s: rows[s][n - 1].close for s in symbols}
+        if equity_path:
+            equity_path.parent.mkdir(parents=True, exist_ok=True)
+            with equity_path.open("w", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(snapshots[0]))
+                writer.writeheader()
+                writer.writerows(snapshots)
         eq = paper._marked(marks)
         print(
             f"\n# paper book now: equity ${eq:.2f} ({(eq / cfg.portfolio.initial_equity - 1):+.1%}), "
@@ -415,6 +464,9 @@ def main() -> int:
                 f"    holding {s}: ${p.notional:.2f} @ {p.entry_price:.4g}, stop {p.stop_price:.4g}, uPnL ${upnl:+.2f}"
             )
         return 0
+
+    if state_path and state_path.exists():
+        paper.load(json.loads(state_path.read_text()))
 
     if args.tick:
         intents = paper.step(symbols, _hist_upto(rows, symbols, n - 1, tail=300))
