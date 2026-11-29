@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rayn_strategy.backtest import BacktestResult
 from rayn_strategy.config import load_config
 from rayn_strategy.grid import BoundedGridEngine
+from rayn_strategy.symbols import parse_symbols
 from run_grid_backtest import load_grid_config, load_symbol_filters
 
 
@@ -21,7 +22,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run bounded grid monthly validation.")
     parser.add_argument("--data", required=True, help="Folder with SYMBOL.csv files.")
     parser.add_argument("--config", required=True, help="TOML config with [grid].")
-    parser.add_argument("--symbols", required=True, help="Comma-separated symbols.")
+    parser.add_argument("--symbols", type=parse_symbols, required=True, help="Comma-separated symbols.")
     parser.add_argument("--first-test", required=True, help="First test month/date.")
     parser.add_argument("--end", required=True, help="Exclusive end timestamp/date.")
     parser.add_argument("--out", required=True, help="Output CSV report path.")
@@ -37,7 +38,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    symbols = [item.strip().upper() for item in args.symbols.split(",") if item.strip()]
+    symbols = args.symbols
     rows = run_monthly(
         data_dir=Path(args.data),
         config_path=Path(args.config),

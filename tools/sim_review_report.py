@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -16,18 +17,22 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_equity_rows(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
     rows: list[dict[str, Any]] = []
     with path.open() as handle:
-        for raw in csv.DictReader(handle):
+        reader = csv.DictReader(handle)
+        if not {"timestamp", "marked_equity"}.issubset(reader.fieldnames or ()):
+            raise ValueError(f"{path}: expected timestamp and marked_equity columns")
+        for raw in reader:
+            marked = float(raw["marked_equity"] or "nan")
+            if not raw["timestamp"] or not math.isfinite(marked):
+                raise ValueError(f"{path}:{reader.line_num}: missing timestamp or invalid marked equity")
             rows.append(
                 {
                     "timestamp": raw["timestamp"],
                     "label": raw.get("label", ""),
                     "cash": _float(raw.get("cash")),
                     "unrealized_pnl": _float(raw.get("unrealized_pnl")),
-                    "marked_equity": _float(raw.get("marked_equity")),
+                    "marked_equity": marked,
                     "open_notional": _float(raw.get("open_notional")),
                     "open_stop_loss": _float(raw.get("open_stop_loss")),
                     "position_count": int(float(raw.get("position_count") or 0)),
@@ -38,11 +43,12 @@ def load_equity_rows(path: Path) -> list[dict[str, Any]]:
 
 
 def load_ledger_rows(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
     rows: list[dict[str, Any]] = []
     with path.open() as handle:
-        for raw in csv.DictReader(handle):
+        reader = csv.DictReader(handle)
+        if not {"timestamp", "action", "symbol"}.issubset(reader.fieldnames or ()):
+            raise ValueError(f"{path}: expected timestamp, action and symbol columns")
+        for raw in reader:
             rows.append(
                 {
                     "timestamp": raw["timestamp"],
@@ -205,11 +211,19 @@ def main() -> int:
     parser.add_argument("--json-out", default="reports/runtime/rayn-sim-review-latest.json")
     args = parser.parse_args()
 
-    equity_summary = summarize_equity(
-        load_equity_rows(resolve_report_input_path(ROOT / args.equity)),
-        initial_equity=args.initial_equity,
-    )
-    ledger_summary = summarize_ledger(load_ledger_rows(resolve_report_input_path(ROOT / args.ledger)))
+    equity_path = resolve_report_input_path(ROOT / args.equity)
+    ledger_path = resolve_report_input_path(ROOT / args.ledger)
+    missing = [str(path) for path in (equity_path, ledger_path) if not path.is_file()]
+    if missing:
+        parser.error("missing review inputs: " + ", ".join(missing))
+    try:
+        equity_rows = load_equity_rows(equity_path)
+        if not equity_rows:
+            raise ValueError(f"{equity_path}: no equity snapshots")
+        equity_summary = summarize_equity(equity_rows, initial_equity=args.initial_equity)
+        ledger_summary = summarize_ledger(load_ledger_rows(ledger_path))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     report = render_review_report(equity_summary, ledger_summary)
     out = repo_output_path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -220,8 +234,8 @@ def main() -> int:
         encoding="utf-8",
     )
     print(report)
-    print(f"# saved -> {out.relative_to(ROOT)}")
-    print(f"# saved -> {json_out.relative_to(ROOT)}")
+    print(f"# saved -> {out}")
+    print(f"# saved -> {json_out}")
     return 0
 
 

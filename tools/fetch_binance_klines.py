@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 import time
 from datetime import UTC, datetime
 from http.client import IncompleteRead, RemoteDisconnected
@@ -17,12 +18,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from rayn_strategy.symbols import parse_symbols
+
 BASE_URL = "https://fapi.binance.com/fapi/v1/klines"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch Binance futures klines.")
-    parser.add_argument("--symbols", required=True, help="Comma-separated symbols.")
+    parser.add_argument("--symbols", type=parse_symbols, required=True, help="Comma-separated symbols.")
     parser.add_argument("--interval", default="1h", help="Kline interval, default 1h.")
     parser.add_argument("--start", required=True, help="UTC start, e.g. 2024-01-01.")
     parser.add_argument("--end", required=True, help="UTC end, e.g. 2026-05-31.")
@@ -44,18 +47,23 @@ def main() -> int:
     start_ms = to_ms(args.start)
     end_ms = to_ms(args.end)
 
-    for symbol in [item.strip().upper() for item in args.symbols.split(",") if item.strip()]:
+    succeeded = 0
+    for symbol in args.symbols:
         try:
             rows = fetch_symbol(symbol, args.interval, start_ms, end_ms, args.request_limit)
+            if not rows:
+                raise RuntimeError("no klines in the requested interval")
         except RuntimeError as exc:
+            print(f"{symbol}: download failed ({exc})", file=sys.stderr)
             if not args.skip_errors:
-                raise
-            print(f"{symbol}: skipped ({exc})")
+                return 1
             continue
         write_csv(out_dir / f"{symbol}.csv", rows)
+        succeeded += 1
         print(f"{symbol}: wrote {len(rows)} rows")
         time.sleep(0.2)
-    return 0
+    print(f"Downloaded {succeeded}/{len(args.symbols)} symbols", file=sys.stderr)
+    return 0 if succeeded else 1
 
 
 def fetch_symbol(

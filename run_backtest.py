@@ -9,6 +9,7 @@ from pathlib import Path
 
 from rayn_strategy.backtest import BacktestEngine
 from rayn_strategy.config import load_config
+from rayn_strategy.symbols import parse_symbols
 
 
 def parse_args() -> argparse.Namespace:
@@ -18,6 +19,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--symbols",
         required=True,
+        type=parse_symbols,
         help="Comma-separated symbols, for example BTCUSDT,ETHUSDT,ONDOUSDT.",
     )
     parser.add_argument("--trades-out", help="Optional CSV path for trade details.")
@@ -26,9 +28,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    symbols = [item.strip().upper() for item in args.symbols.split(",") if item.strip()]
     config = load_config(Path(args.config))
-    engine = BacktestEngine(config=config, data_dir=Path(args.data), symbols=symbols)
+    engine = BacktestEngine(config=config, data_dir=Path(args.data), symbols=args.symbols)
     result = engine.run()
     print(result.to_text())
     if args.trades_out:

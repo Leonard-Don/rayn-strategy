@@ -11,13 +11,14 @@ from pathlib import Path
 from rayn_strategy.config import load_config, load_raw_config
 from rayn_strategy.exchange_filters import SymbolFilter, symbol_filters_from_exchange_info
 from rayn_strategy.grid import BoundedGridConfig, BoundedGridEngine
+from rayn_strategy.symbols import parse_symbols
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run bounded grid backtest.")
     parser.add_argument("--data", required=True, help="Folder with SYMBOL.csv files.")
     parser.add_argument("--config", required=True, help="TOML config path with [grid].")
-    parser.add_argument("--symbols", required=True, help="Comma-separated symbols.")
+    parser.add_argument("--symbols", type=parse_symbols, required=True, help="Comma-separated symbols.")
     parser.add_argument("--entry-start", help="Optional entry start timestamp/date.")
     parser.add_argument("--entry-end", help="Optional exclusive entry end timestamp/date.")
     parser.add_argument("--run-end", help="Optional exclusive run end timestamp/date.")
@@ -34,7 +35,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    symbols = [item.strip().upper() for item in args.symbols.split(",") if item.strip()]
+    symbols = args.symbols
     config_path = Path(args.config)
     symbol_filters = load_symbol_filters(Path(args.exchange_info_json), symbols) if args.exchange_info_json else {}
     engine = BoundedGridEngine(
